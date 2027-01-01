@@ -1,0 +1,66 @@
+# Runs the whole flow in a browser. Start the server first with ADMIN_EMAIL=fahim@example.com
+# ADMIN_PASSWORD=admin-pass-1 INSECURE=1 PORT=3100, on an empty database.
+import asyncio, re, os, json, sys
+from playwright.async_api import async_playwright
+B='http://127.0.0.1:3100/'; O=os.environ.get('SHOTS','/tmp/shots/'); os.makedirs(O,exist_ok=True)
+errs=[]
+async def ctx(b,w,h,mobile=False):
+    c=await b.new_context(viewport={'width':w,'height':h},device_scale_factor=2 if mobile else 1,has_touch=mobile,accept_downloads=True,permissions=['clipboard-read','clipboard-write'])
+    await c.route('**/play.google.com/**',lambda r:r.fulfill(body='play'))
+    p=await c.new_page(); p.on('console',lambda m:errs.append(m.text) if m.type in('error','warning') else None); p.on('pageerror',lambda e:errs.append('PAGE '+str(e)))
+    await p.goto(B); await p.get_by_role('heading',name='Log in').wait_for(); return p
+async def login(p,e,pw): await p.get_by_label('Email').fill(e); await p.get_by_label('Password',exact=True).fill(pw); await p.get_by_role('button',name='Log in').click()
+async def signup(p,n,e,pw):
+    await p.get_by_role('button',name='Create an account').click(); await p.get_by_label('Your name').fill(n); await p.get_by_label('Email').fill(e); await p.locator('input[autocomplete=new-password]').fill(pw)
+    if n.startswith('Rafi'): await shot(p,'02-signup')
+    await p.get_by_role('button',name='Sign up').click(); await p.get_by_role('heading',name='Waiting for approval').wait_for()
+async def shot(p,n,full=True):
+    await p.wait_for_timeout(300); r=await p.evaluate("document.documentElement.scrollWidth-innerWidth")
+    if r>0: print('OVERFLOW',n,r)
+    await p.screenshot(path=O+n+'.png',full_page=full)
+async def main():
+  async with async_playwright() as pw:
+    b=await pw.chromium.launch(); a=await ctx(b,1280,800); await shot(a,'01-login')
+    await login(a,'fahim@example.com','wrong-pass'); await a.get_by_text('The email or password is wrong.').wait_for(); await login(a,'fahim@example.com','admin-pass-1')
+    await a.get_by_role('heading',name='Add your first app').wait_for(); await a.get_by_role('button',name='Add app').first.click()
+    await a.get_by_label('App name').fill('OsudSheba'); await a.get_by_label('Version').fill('1.4.0'); await a.get_by_label('Closed test opt-in link').fill('https://play.google.com/apps/testing/com.example'); await a.get_by_label('Install or open link').fill('https://play.google.com/store/apps/details?id=com.example')
+    apk=os.urandom(9_300_000); open('/tmp/a.apk','wb').write(apk)
+    from PIL import Image; Image.effect_mandelbrot((900,1600),(-3,-2.5,2,2.5),60).convert('RGB').save('/tmp/p.png')
+    await a.get_by_label('App icon').set_input_files('/tmp/p.png'); await a.get_by_label('APK build').set_input_files('/tmp/a.apk'); await a.get_by_role('dialog').get_by_role('button',name='Add app').click(); await a.get_by_role('heading',name='OsudSheba').wait_for()
+    await a.get_by_role('tab',name='Tasks').click()
+    for t,k,v in [('Scan a prescription','event','scan_done'),('Get the APK','link',None)]:
+        await a.get_by_role('button',name='Add task').click(); await a.get_by_label('Task title').fill(t); await a.get_by_label('How it gets ticked').select_option(k)
+        if v: await a.get_by_label('Event key').fill(v)
+        else: await a.get_by_label('Link target').select_option('apk')
+        await a.get_by_role('dialog').get_by_role('button',name='Add task').click(); await a.get_by_role('dialog').wait_for(state='detached')
+    await a.get_by_role('button',name='Move Get the APK up').click(); await a.wait_for_timeout(500); print('order',(await a.locator('.task-title').all_inner_texts())[-3:])
+    t=await ctx(b,360,740,True); await signup(t,'Rafi Islam','rafi.islam@gmail.com','rafi-pass-1'); n=await ctx(b,360,740,True); await signup(n,'Nadia Akter','nadia.akter@gmail.com','nadia-pass-1'); s=await ctx(b,360,740,True); await signup(s,'Spam Person','spam@gmail.com','spam-pass-1'); await shot(t,'03-pending')
+    await a.locator('nav .tab-count',has_text='3').wait_for(); await a.get_by_role('link',name=re.compile('^Testers')).click(); await shot(a,'04-waiting')
+    row=lambda x:a.locator('.waiting-list li',has_text=x)
+    await row('spam').get_by_role('button',name='Decline').click(); await a.get_by_role('dialog').get_by_role('button',name='Decline').click(); await s.get_by_role('heading',name='Log in').wait_for(); print('declined person is logged out live')
+    await a.get_by_role('button',name='Approve all 2').click(); await shot(a,'05-approve',False); await a.get_by_role('dialog').get_by_role('button',name='Approve').click()
+    await t.get_by_role('heading',name='Today').wait_for(); print('approved tester gets in live'); await shot(t,'10-today')
+    await t.get_by_role('link',name='Open app',exact=True).click(); await t.get_by_text('Done for today').wait_for(); await t.get_by_role('link',name='Join test').click()
+    async with t.expect_download() as dl: await t.get_by_role('link',name='Download',exact=True).click()
+    f=await dl.value; print('apk ok',f.suggested_filename, open(await f.path(),'rb').read()==apk)
+    await t.get_by_role('button',name='Finish Send one screenshot').click(); await t.get_by_role('button',name='Mark done').click(); print(await t.get_by_role('alert').inner_text())
+    await t.get_by_label('Note').fill('The date overlaps the title.'); await t.locator('input[type=file]').set_input_files('/tmp/p.png'); await t.get_by_role('button',name='Mark done').click(); await t.get_by_role('dialog').wait_for(state='detached')
+    await t.get_by_role('button',name='Finish Try every main screen').click(); await t.get_by_label('Note').fill('Settings will not open'); await t.get_by_role('button',name="I'm stuck").click(); await t.get_by_role('dialog').wait_for(state='detached')
+    await t.locator('.today-head').click(); code=await t.locator('.key-row code').inner_text()
+    await t.get_by_role('button',name='Report a problem').click(); await t.get_by_label('What went wrong?').fill('Reminder sound plays twice'); await t.get_by_label('What did you do before').fill('Set two reminders for 8 am.'); await t.locator('.dialog input[type=file]').set_input_files('/tmp/p.png'); await t.get_by_role('button',name='Send report').click(); await t.get_by_text('Reminder sound plays twice').wait_for(); await t.wait_for_timeout(3200); await shot(t,'14-app')
+    await t.locator('.account').click(); await t.get_by_role('menuitem',name='Change password').click(); await t.get_by_label('Current password').fill('rafi-pass-1'); await t.get_by_label('New password').fill('rafi-pass-2'); await t.get_by_role('dialog').get_by_role('button',name='Change password').click(); await t.get_by_role('dialog').wait_for(state='detached')
+    await t.goto(B+'#/testers'); await t.get_by_text('This page is for the developer').wait_for()
+    await a.get_by_role('link',name='Apps',exact=True).click(); await a.locator('.app-name-link').click(); await a.get_by_role('tab',name='Settings').click(); await a.get_by_role('button',name='Reveal key').click(); key=await a.get_by_label('App API key').inner_text(); await a.get_by_role('button',name='Show code').click(); snippet=await a.locator('.code-snippet').inner_text(); print('snippet ok',key in snippet and B+'api/ping' in snippet)
+    for e in('open','scan_done'): r=await a.request.post(B+'api/ping',data={'key':key,'code':code,'event':e}); print('ping',e,r.status)
+    await a.get_by_role('tab',name='Progress').click(); await a.locator('.day-cell.confirmed').first.wait_for(); await shot(a,'18-progress')
+    await a.get_by_role('tab',name='Tasks').click(); await a.get_by_role('button',name=re.compile('^Send one screenshot')).click(); await a.locator('.proof-image').wait_for(); await a.wait_for_function("document.querySelector('.proof-image').naturalWidth>0"); await a.get_by_role('button',name='Send back').click(); await a.get_by_role('button',name='Send back').last.click(); await a.wait_for_timeout(500); await a.keyboard.press('Escape'); await a.wait_for_timeout(200); await a.keyboard.press('Escape')
+    await a.get_by_role('link',name='Issues').click(); await a.get_by_role('button',name=re.compile('^Reminder sound')).click(); await a.get_by_label('Reply to tester').fill('Fixed in 1.4.1.'); await a.get_by_role('dialog').get_by_label('Status').select_option('closed'); await a.get_by_role('button',name='Save changes').click(); await a.get_by_role('dialog').wait_for(state='detached')
+    await a.get_by_role('link',name='Testers').click(); tr=lambda x:a.locator('tr',has_text=x); await shot(a,'22-testers')
+    await tr('rafi').get_by_role('button',name='Reset password').click(); link=await a.locator('.message-box').inner_text(); await a.keyboard.press('Escape'); x=await ctx(b,360,740,True); await x.goto(link); await x.reload(); await x.get_by_label('New password').fill('rafi-pass-3'); await x.get_by_role('button',name='Save password').click(); await x.get_by_role('heading',name='Today').wait_for(); await x.get_by_text('Sent back').wait_for(); await t.get_by_role('heading',name='Log in').wait_for(timeout=70000); print('reset link works, old login ended')
+    await tr('rafi').get_by_role('button',name='Pause').click(); await x.get_by_text("You don't have access right now").wait_for(); await tr('rafi').get_by_role('button',name='Resume').click(); await x.get_by_role('heading',name='Today').wait_for()
+    await a.get_by_role('link',name='Apps',exact=True).click(); await a.locator('.app-name-link').click(); await a.get_by_role('tab',name='Testers').click(); await a.get_by_role('button',name='Add testers').click(); await a.get_by_label(re.compile(r'\(you\)')).check(); await a.get_by_role('button',name='Assign selected').click(); await a.get_by_role('dialog').wait_for(state='detached'); await a.locator('.account').click(); await a.get_by_role('menuitem',name='My own testing').click(); await a.get_by_role('link',name='Open app',exact=True).click(); await a.get_by_text('Done for today').wait_for(); print('admin can test too')
+    await tr('x').count(); await a.get_by_role('link',name='Apps',exact=True).click(); await shot(a,'23-apps'); m=await ctx(b,360,740,True); await login(m,'fahim@example.com','admin-pass-1'); await m.get_by_role('heading',name='Apps').wait_for(); await shot(m,'24-m'); await m.goto(B+'#/testers'); await shot(m,'26-m')
+    await a.locator('.app-name-link').click(); await a.get_by_role('tab',name='Settings').click(); await a.get_by_role('button',name='Delete app').click(); await a.get_by_label(re.compile('Type OsudSheba')).fill('OsudSheba'); await a.get_by_role('dialog').get_by_role('button',name='Delete app').click(); await a.get_by_role('heading',name='Add your first app').wait_for(); await x.get_by_text('No apps to test yet').wait_for()
+    await a.locator('.account').click(); await a.get_by_role('menuitem',name='Log out').click(); await a.get_by_role('heading',name='Log in').wait_for()
+    print('ERRS',set(errs)); await b.close()
+asyncio.run(main())
